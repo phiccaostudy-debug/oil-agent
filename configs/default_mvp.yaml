@@ -1,0 +1,31 @@
+ssm:
+  backbone: "pytorch_s6"
+  d_model: 256
+  d_state: 64
+  num_layers: 2
+  d_route: 256
+  max_sketch_entries: 48
+  sketch_prune_threshold: 0.001
+
+embedder:
+  backend: "hash"
+  embedding_dim: 384
+  model_name: "BAAI/bge-small-en-v1.5"
+
+memory:
+  log_filename: "raw_memory.jsonl"
+  catalog_filename: "pointer_catalog.sqlite"
+  max_segment_bytes: 2048
+  overlap_lines: 2
+
+routing:
+  top_k: 5
+  mmr_lambda: 0.70
+  distill_token_budget: 350
+  replan_surprise_threshold: 0.78
+
+orchestrator:
+  max_replans_per_turn: 3
+  max_tool_calls_per_step: 6
+  planner_token_budget: 800
+  retrieval_max_tokens: 1200

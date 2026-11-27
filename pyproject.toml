@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ssm-agent"
+version = "0.1.0"
+description = "SSM-Mediated Cognitive Agent (SMCA) with Lossless State-to-Offset Memory & Unified Skill Routing"
+readme = "ARCHITECTURE.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "torch>=2.2",
+    "pydantic>=2.7",
+    "pyyaml>=6.0",
+    "safetensors>=0.4",
+    "structlog>=24.1",
+    "openai>=1.30",
+]
+
+[project.optional-dependencies]
+embeddings = ["fastembed>=0.3"]
+hf = ["transformers>=4.40"]
+dev = ["pytest>=8.0", "hypothesis>=6.100"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+python_files = ["test_*.py", "bench_*.py"]
+addopts = "-ra"
