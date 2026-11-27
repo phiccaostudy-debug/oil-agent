@@ -240,6 +240,8 @@ class SkillRouter:
                 raw_text = json.dumps(raw_res, ensure_ascii=False, indent=2)
             else:
                 raw_text = str(raw_res)
+            if raw_text.startswith("EXIT_CODE=") and not raw_text.startswith("EXIT_CODE=0"):
+                is_error = True
         except Exception as exc:
             is_error = True
             raw_text = f"ToolExecutionError in {skill_id}: {type(exc).__name__}: {exc}"

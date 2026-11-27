@@ -16,6 +16,7 @@ from .exceptions import (
     SkillNotUnlockedError,
     SkillRegistrationError,
     SSMAgentError,
+    WorkspacePathError,
 )
 from .protocols import LLMClient, SelectiveSSMBackbone, TextEmbedder, ToolCallable
 from .types import (
@@ -73,4 +74,5 @@ __all__ = [
     "TextEmbedder",
     "ToolCallable",
     "UnifiedIndexNode",
+    "WorkspacePathError",
 ]

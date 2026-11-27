@@ -188,7 +188,10 @@ class SSMContextEngine:
     ) -> tuple[SSMHiddenState, float, float]:
         with torch.no_grad():
             x_t = self.encode_event_vector(record, raw_text)
-            has_err = record.event_type == EventType.ERROR_EVENT or len(record.anchors.error_codes) > 0
+            is_source_listing = raw_text.lstrip().startswith(("File: ", "GIT_STATUS:"))
+            has_err = record.event_type == EventType.ERROR_EVENT or (
+                len(record.anchors.error_codes) > 0 and not is_source_listing
+            )
             cos_novelty = self._compute_cos_novelty(x_t)
             novelty_prior = cos_novelty + (0.95 if has_err else 0.0)
             y_t, next_states, last_a_bar, last_write_term = self._backbone.step(

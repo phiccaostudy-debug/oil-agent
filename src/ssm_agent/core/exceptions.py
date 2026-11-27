@@ -27,3 +27,7 @@ class CheckpointCompatibilityError(SSMAgentError):
 
 class LLMProtocolError(SSMAgentError):
     """Raised when an LLM client returns malformed or invalid structured output."""
+
+
+class WorkspacePathError(SSMAgentError, PermissionError):
+    """Raised when a tool path escapes the sandboxed workspace_root."""
