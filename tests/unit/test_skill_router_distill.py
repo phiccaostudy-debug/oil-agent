@@ -115,3 +115,23 @@ def test_tc_3_4_verbose_output_distillation_preserves_error_and_pointer(tmp_path
         assert store.dereference(distilled.root_pointer, verify_checksum=True) == huge_output
     finally:
         store.close()
+
+
+def test_passive_memory_inspect_does_not_trigger_replan_spike(tmp_path: Path) -> None:
+    """Re-reading old errors via memory_inspect_window must not trigger false surprise replans."""
+    store, engine, router = _setup_router(tmp_path)
+    try:
+        err_rec = store.append("EXIT_CODE=1\nAssertionError: old failure", EventType.ERROR_EVENT)
+        engine.ingest(err_rec, "EXIT_CODE=1\nAssertionError: old failure")
+
+        distilled = router.execute_and_distill(
+            skill_id="memory_inspect_window",
+            arguments={"chunk_id": err_rec.chunk_id, "before": 0, "after": 0},
+            step_id="step_inspect",
+            step_goal="Inspect old error record",
+            unlocked_skill_ids={"memory_inspect_window", "memory_retrieve"},
+        )
+        assert distilled.triggered_replan_flag is False
+        assert distilled.peak_surprise < 0.78
+    finally:
+        store.close()

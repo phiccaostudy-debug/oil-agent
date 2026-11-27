@@ -55,6 +55,8 @@ class ExecutorAgent:
         invoked_skills: list[str] = []
         produced_pointers: list[ByteSpanPointer] = []
         seen_retrievals: set[tuple[str, tuple[str, ...]]] = set()
+        seen_retrieved_chunks: set[str] = set()
+        retrieval_calls_in_step = 0
         max_surprise = 0.0
 
         for _ in range(self._max_tool_calls_per_step):
@@ -104,15 +106,15 @@ class ExecutorAgent:
                 hints = [str(h) for h in raw_hints] if isinstance(raw_hints, list) else [str(raw_hints)]
                 top_m = int(args.get("top_k", 4))
                 ret_key = (query.strip().lower(), tuple(sorted(h.strip().lower() for h in hints)))
-                if ret_key in seen_retrievals:
+                if ret_key in seen_retrievals or retrieval_calls_in_step >= 2:
                     scratchpad.append(
                         {
                             "kind": "note",
                             "tool": "memory_retrieve",
                             "content": (
-                                "Duplicate memory_retrieve with identical query/hints skipped; "
-                                "all matching records are already in the scratchpad above. "
-                                "Proceed with CALL_TOOL or COMPLETE_STEP."
+                                "Additional memory_retrieve skipped (results already in scratchpad above "
+                                "or step retrieval cap reached). Proceed directly with fs_read_file / "
+                                "fs_write_patch / run_pytest_target or COMPLETE_STEP."
                             ),
                         }
                     )
@@ -125,11 +127,24 @@ class ExecutorAgent:
                     top_k=top_m,
                     max_total_tokens=self._retrieval_max_tokens,
                 )
+                novel_chunks = [c for c in chunks if c.record.chunk_id not in seen_retrieved_chunks]
+                for c in novel_chunks:
+                    seen_retrieved_chunks.add(c.record.chunk_id)
+
                 invoked_skills.append("memory_retrieve")
-                retrieved_text = "\n---\n".join(
-                    f"[ptr:{c.record.chunk_id}@{c.record.pointer.byte_offset}..{c.record.pointer.byte_offset + c.record.pointer.byte_length}]\n{c.exact_content}"
-                    for c in chunks
-                ) or "No matching records found in RawMemoryStore."
+                retrieval_calls_in_step += 1
+                if novel_chunks:
+                    retrieved_text = "\n---\n".join(
+                        f"[ptr:{c.record.chunk_id}@{c.record.pointer.byte_offset}..{c.record.pointer.byte_offset + c.record.pointer.byte_length}]\n{c.exact_content}"
+                        for c in novel_chunks
+                    )
+                elif chunks:
+                    retrieved_text = (
+                        "All matching chunks were already retrieved earlier in this step (see scratchpad above). "
+                        "Proceed with CALL_TOOL or COMPLETE_STEP."
+                    )
+                else:
+                    retrieved_text = "No matching records found in RawMemoryStore."
                 scratchpad.append(
                     {
                         "kind": "observation",

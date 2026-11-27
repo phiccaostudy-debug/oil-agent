@@ -56,8 +56,23 @@ class PlannerAgent:
         )
 
 
+def _extract_json_object(text: str) -> str:
+    """Loại bỏ markdown code fences và trích xuất khối JSON object ngoài cùng."""
+    fenced = re.sub(
+        r"^```(?:json)?\s*|\s*```$",
+        "",
+        text.strip(),
+        flags=re.IGNORECASE | re.DOTALL,
+    ).strip()
+    start = fenced.find("{")
+    end = fenced.rfind("}")
+    if start != -1 and end != -1 and end >= start:
+        return fenced[start : end + 1]
+    return fenced
+
+
 class OpenAICompatibleLLMClient:
-    """Live LLM client tương thích OpenAI / Ollama / vLLM / Gemini OpenAI endpoint."""
+    """Live LLM client tương thích OpenAI / 9router / Ollama / vLLM / Gemini OpenAI endpoint."""
 
     def __init__(
         self,
@@ -65,12 +80,52 @@ class OpenAICompatibleLLMClient:
         api_key: str = "ollama",
         base_url: str | None = None,
         temperature: float = 0.1,
+        timeout_sec: float = 45.0,
     ) -> None:
         from openai import OpenAI
 
-        self._client = OpenAI(api_key=api_key, base_url=base_url)
+        self._client = OpenAI(api_key=api_key, base_url=base_url, timeout=timeout_sec, max_retries=2)
         self._model = model
         self._temperature = temperature
+        self.base_url: str | None = base_url
+        self.active_model: str = model
+        self.total_calls: int = 0
+        self.usage_metadata: dict[str, int] = {
+            "promptTokenCount": 0,
+            "candidatesTokenCount": 0,
+        }
+
+    def _chat_completion(
+        self,
+        messages: list[dict[str, str]],
+        json_mode: bool = True,
+    ) -> str:
+        kwargs: dict[str, Any] = {
+            "model": self._model,
+            "temperature": self._temperature,
+            "messages": messages,
+        }
+        if json_mode:
+            kwargs["response_format"] = {"type": "json_object"}
+
+        try:
+            resp = self._client.chat.completions.create(**kwargs)
+        except Exception as exc:
+            # Fallback if upstream router/model rejects response_format={"type": "json_object"}
+            if json_mode and "response_format" in str(exc).lower():
+                kwargs.pop("response_format", None)
+                resp = self._client.chat.completions.create(**kwargs)
+            else:
+                raise
+
+        self.total_calls += 1
+        usage = getattr(resp, "usage", None)
+        if usage is not None:
+            self.usage_metadata["promptTokenCount"] += int(getattr(usage, "prompt_tokens", 0) or 0)
+            self.usage_metadata["candidatesTokenCount"] += int(getattr(usage, "completion_tokens", 0) or 0)
+
+        raw = resp.choices[0].message.content or ("{}" if json_mode else "")
+        return _extract_json_object(raw) if json_mode else raw.strip()
 
     def generate_plan(
         self,
@@ -83,23 +138,24 @@ class OpenAICompatibleLLMClient:
             f"User Goal: {user_goal}\n\n"
             f"Capability Domains: {', '.join(capability_domains)}\n\n"
             f"{briefing_xml}\n\n"
-            f"Return valid JSON matching schema: "
-            f'{{"plan_id": str, "rationale_summary": str, "steps": [{{"step_id": str, "intent": str, "expected_outcome": str, "anchor_hints": [str]}}]}}'
+            "Instructions:\n"
+            "- Produce 2 to 5 concise PlanSteps.\n"
+            "- Return ONLY valid JSON matching schema:\n"
+            '{"plan_id": "plan_1", "rationale_summary": "...", "steps": '
+            '[{"step_id": "step_1", "intent": "...", "expected_outcome": "...", "anchor_hints": ["..."]}]}'
         )
-        resp = self._client.chat.completions.create(
-            model=self._model,
-            temperature=self._temperature,
-            response_format={"type": "json_object"},
+        raw = self._chat_completion(
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": prompt},
             ],
+            json_mode=True,
         )
-        raw = resp.choices[0].message.content or "{}"
         try:
-            return ExecutionPlan.model_validate_json(raw)
+            data = json.loads(raw)
+            return ExecutionPlan.model_validate(_normalize_plan_dict(data))
         except Exception as exc:
-            raise LLMProtocolError(f"Invalid ExecutionPlan JSON from LLM: {exc}") from exc
+            raise LLMProtocolError(f"Invalid ExecutionPlan JSON from LLM: {exc}\nRaw: {raw}") from exc
 
     def decide_executor_action(
         self,
@@ -109,31 +165,37 @@ class OpenAICompatibleLLMClient:
         unlocked_tool_schemas: Sequence[dict[str, Any]],
         scratchpad: Sequence[dict[str, Any]],
     ) -> ExecutorAction:
+        valid_ids = [s["function"]["name"] for s in unlocked_tool_schemas]
         prompt = (
             f"Plan Context: {plan_header}\n"
             f"Current Step ({step.step_id}): {step.intent}\n"
             f"Expected Outcome: {step.expected_outcome}\n"
             f"Anchor Hints: {step.anchor_hints}\n\n"
+            f"Valid Unlocked Skill IDs: {valid_ids}\n"
             f"Unlocked Tool Schemas:\n{json.dumps(list(unlocked_tool_schemas), ensure_ascii=False)}\n\n"
             f"Step Scratchpad:\n{json.dumps(list(scratchpad), ensure_ascii=False)}\n\n"
-            f"Return JSON matching: "
-            f'{{"action_type": "CALL_TOOL|RETRIEVE_MEMORY|COMPLETE_STEP|BLOCKED|NEEDS_REPLAN", '
-            f'"thought": str, "skill_id": str|null, "arguments": object, "summary": str}}'
+            "Rules:\n"
+            "- ONLY call a skill_id from Valid Unlocked Skill IDs.\n"
+            "- Do NOT repeat identical (skill_id, arguments) already recorded in Step Scratchpad.\n"
+            "- Use RETRIEVE_MEMORY (or memory_retrieve) when exact literals, file lines, or truncated output details are needed.\n"
+            "- Emit COMPLETE_STEP with a factual `summary` as soon as the step's expected_outcome is satisfied.\n"
+            "- In `COMPLETE_STEP.summary`, copy ALL exact numbers, file paths, variable names, and identifiers observed in Step Scratchpad verbatim.\n"
+            "Return ONLY valid JSON matching:\n"
+            '{"action_type": "CALL_TOOL|RETRIEVE_MEMORY|COMPLETE_STEP|BLOCKED|NEEDS_REPLAN", '
+            '"thought": "...", "skill_id": "string or null", "arguments": {}, "summary": "..."}'
         )
-        resp = self._client.chat.completions.create(
-            model=self._model,
-            temperature=self._temperature,
-            response_format={"type": "json_object"},
+        raw = self._chat_completion(
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": prompt},
             ],
+            json_mode=True,
         )
-        raw = resp.choices[0].message.content or "{}"
         try:
-            return ExecutorAction.model_validate_json(raw)
+            data = json.loads(raw)
+            return ExecutorAction.model_validate(_normalize_action_dict(data))
         except Exception as exc:
-            raise LLMProtocolError(f"Invalid ExecutorAction JSON from LLM: {exc}") from exc
+            raise LLMProtocolError(f"Invalid ExecutorAction JSON from LLM: {exc}\nRaw: {raw}") from exc
 
     def synthesize_final_response(
         self,
@@ -145,15 +207,14 @@ class OpenAICompatibleLLMClient:
             f"- {o.step_id} [{o.status}]: {o.executor_summary}"
             for o in step_outcomes
         )
-        resp = self._client.chat.completions.create(
-            model=self._model,
-            temperature=self._temperature,
+        content = self._chat_completion(
             messages=[
                 {"role": "system", "content": "Summarize the completed agent work concisely and accurately."},
                 {"role": "user", "content": f"Goal: {user_input}\n\n{briefing_xml}\n\nOutcomes:\n{outcomes_txt}"},
             ],
+            json_mode=False,
         )
-        return resp.choices[0].message.content or outcomes_txt
+        return content or outcomes_txt
 
 
 def extract_gemini_text(resp_dict: dict[str, Any], json_mode: bool = False) -> str:

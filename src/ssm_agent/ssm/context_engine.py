@@ -188,9 +188,9 @@ class SSMContextEngine:
     ) -> tuple[SSMHiddenState, float, float]:
         with torch.no_grad():
             x_t = self.encode_event_vector(record, raw_text)
-            is_source_listing = raw_text.lstrip().startswith(("File: ", "GIT_STATUS:"))
+            is_passive_read = raw_text.lstrip().startswith(("File: ", "GIT_STATUS:", "[ptr:"))
             has_err = record.event_type == EventType.ERROR_EVENT or (
-                len(record.anchors.error_codes) > 0 and not is_source_listing
+                len(record.anchors.error_codes) > 0 and not is_passive_read
             )
             cos_novelty = self._compute_cos_novelty(x_t)
             novelty_prior = cos_novelty + (0.95 if has_err else 0.0)

@@ -240,7 +240,11 @@ class SkillRouter:
                 raw_text = json.dumps(raw_res, ensure_ascii=False, indent=2)
             else:
                 raw_text = str(raw_res)
-            if raw_text.startswith("EXIT_CODE=") and not raw_text.startswith("EXIT_CODE=0"):
+            if (
+                raw_text.startswith("EXIT_CODE=")
+                and not raw_text.startswith("EXIT_CODE=0")
+                and skill_id != "memory_inspect_window"
+            ):
                 is_error = True
         except Exception as exc:
             is_error = True

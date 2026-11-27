@@ -67,13 +67,26 @@ class AgentOrchestrator:
         self._ingest_plan_event(current_plan)
 
         step_outcomes: list[StepExecutionOutcome] = []
+        recent_step_handoff: list[str] = []
         replan_count = 0
 
         while True:
             triggered_replan = False
             for step in current_plan.steps:
-                outcome = self.execute_step(step, current_plan.rationale_summary)
+                if recent_step_handoff:
+                    plan_ctx = (
+                        f"{current_plan.rationale_summary}\n"
+                        "Recent Completed Steps:\n" + "\n".join(recent_step_handoff[-4:])
+                    )
+                else:
+                    plan_ctx = current_plan.rationale_summary
+
+                outcome = self.execute_step(step, plan_ctx)
                 step_outcomes.append(outcome)
+                recent_step_handoff.append(
+                    f"- {outcome.step_id} [{outcome.status}] tools={list(outcome.invoked_skills)}: "
+                    f"{outcome.executor_summary[:220]}"
+                )
 
                 ev_type = (
                     EventType.ERROR_EVENT
